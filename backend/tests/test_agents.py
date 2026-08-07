@@ -39,3 +39,23 @@ def test_code_and_controlled_verify_agents_preserve_finding_evidence_boundary() 
 
     assert code.findings[0].status == "suspected"
     assert verified.findings[0].status == "verified"
+
+
+def test_model_explanation_enriches_human_summary_but_never_changes_findings() -> None:
+    agents = import_module("app.agents")
+
+    class FakeModel:
+        is_available = True
+
+        def explain(self, role: str, facts: dict[str, object]) -> object:
+            assert role == "源码分析 Agent"
+            assert facts == {"rule_matches": ["config.development_mode"]}
+            return type("Explanation", (), {"summary": "模型说明：需要人工确认部署环境。", "recommendations": ("关闭开发模式",)})()
+
+    original = agents.run_code_agent("settings.py", "DEBUG = True\n")
+    enriched = agents.enrich_with_model(original, FakeModel(), {"rule_matches": ["config.development_mode"]})
+
+    assert enriched.model_mode == "deepseek"
+    assert "模型说明" in enriched.summary
+    assert enriched.findings == original.findings
+    assert enriched.findings[0].status == "suspected"

@@ -82,6 +82,36 @@ def test_every_stage_emits_running_then_success_events() -> None:
     }
 
 
+def test_enabled_model_enriches_all_six_roles_without_changing_verified_gate() -> None:
+    class FakeModel:
+        is_available = True
+
+        def __init__(self) -> None:
+            self.roles: list[str] = []
+
+        def explain(self, role: str, _: object) -> object:
+            self.roles.append(role)
+            return type("Explanation", (), {"summary": f"{role} 的模型说明", "recommendations": ()})()
+
+    model = FakeModel()
+    app = create_app(database_url="sqlite+pysqlite://", model_client=model)
+    app.state.database.create_all()
+    client = TestClient(app)
+    headers = demo_headers(client, "Ada")
+    project = client.post(
+        "/api/v1/security/projects",
+        headers=headers,
+        json={"source_type": "demo_source", "source_ref": "demo_source", "authorized": True},
+    ).json()
+
+    completed = client.post(f"/api/v1/security/projects/{project['id']}/start", headers=headers).json()
+
+    assert model.roles == ["协调 Agent", "运行与审计 Agent", "环境检查 Agent", "源码分析 Agent", "受控验证 Agent", "报告 Agent"]
+    assert {finding["status"] for finding in completed["findings"]} == {"suspected", "verified"}
+    model_events = [event for event in completed["events"] if event["type"] == "agent.status"]
+    assert all(event["payload"]["model_mode"] == "deepseek" for event in model_events)
+
+
 def test_failed_stage_stops_api_workflow_without_report() -> None:
     app = create_app(
         database_url="sqlite+pysqlite://",

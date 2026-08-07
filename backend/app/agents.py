@@ -3,8 +3,10 @@
 这些函数只组合本项目的确定性规则和脱敏摘要；没有网络、Shell、模型或宿主机工具调用。
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any, Protocol
 
+from app.deepseek_client import ModelResponseError
 from app.rules import ProposedFinding, detect_development_mode, verify_fixture_finding
 
 AGENT_ROLES: tuple[str, ...] = (
@@ -24,6 +26,27 @@ class AgentResult:
     summary: str
     findings: tuple[ProposedFinding, ...] = ()
     failure_code: str | None = None
+    model_mode: str = "deterministic"
+    model_status: str = "not_requested"
+
+
+class ExplanationClient(Protocol):
+    is_available: bool
+
+    def explain(self, role: str, facts: dict[str, Any]) -> Any: ...
+
+
+def enrich_with_model(result: AgentResult, client: ExplanationClient, facts: dict[str, Any]) -> AgentResult:
+    """模型只补充面向人的说明；发现、阶段状态与 verified 权限保持不变。"""
+    if not client.is_available:
+        return replace(result, model_mode="deterministic_fallback", model_status="not_configured")
+    try:
+        explanation = client.explain(result.role, facts)
+    except ModelResponseError:
+        return replace(result, model_mode="deterministic_fallback", model_status="request_failed")
+    recommendations = "；".join(explanation.recommendations)
+    summary = explanation.summary if not recommendations else f"{explanation.summary} 建议：{recommendations}"
+    return replace(result, summary=summary, model_mode="deepseek", model_status="success")
 
 
 def run_coordinator_agent() -> AgentResult:

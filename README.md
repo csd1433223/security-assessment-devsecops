@@ -26,7 +26,7 @@ environment_scan → code_analysis → vulnerability_verify → report_generate
 
 - 静态匹配只能产生 `suspected`；
 - 只有登记夹具的固定规则与明确证据能产生 `verified`；
-- 模型文本绝不能把发现升级为 `verified`；本项目 V1 不调用 DeepSeek 或任何外部模型 API。
+- 模型文本绝不能把发现升级为 `verified`；开启 `DEEPSEEK_ENABLED=true` 后，六个角色会调用 DeepSeek 生成受控解释，但确定性规则引擎仍独占 `verified` 写权限。
 
 ## 运行前准备
 
@@ -91,6 +91,16 @@ VITE_API_BASE_URL=http://127.0.0.1:8002 pnpm dev --host 127.0.0.1 --port 5175
 3. 点击“启动四阶段评估”。成功后看板会显示固定顺序阶段、六个 Agent 事件、`suspected` 与 `verified` 两类发现。
 4. 点击“阅读受控报告”。报告含来源指纹、隔离边界、阶段时间线、资源限制、发现、未完成项和人工复核提示。
 5. 要演示删除：新建一个项目但不要启动，点击停止，再在停止状态下二次确认删除。已完成项目不能删除。
+
+## DeepSeek 六角色模式
+
+将未提交 `.env` 中的 `DEEPSEEK_ENABLED` 设为 `true`，并配置 `DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`DEEPSEEK_MODEL` 后，协调、环境检查、源码分析、受控验证、报告、运行与审计六个角色都会调用同一个 DeepSeek 模型，但使用不同职责 Prompt 与严格 JSON 输出。
+
+- 应用只向模型发送文件清单、规则 ID、证据是否存在、发现数量和阶段状态等受控摘要；不发送完整源码、`.env`、凭据、任意用户路径或 Docker 输出。
+- 模型输出只能丰富面向人的说明与修复建议；所有模型发现最多是 `suspected` 或 `needs_review`。
+- 只有本地确定性验证闸门可以写入 `verified`。
+- 模型超时、网络失败或输出非法 JSON 时，任务不会失败或卡住，而是记录 `deterministic_fallback` 并继续走本地规则路径。
+- 看板的 `agent.status` 事件会显示角色、`model_mode` 与 `model_status`，便于演示调用、降级和审计轨迹。
 
 ## 验证命令
 

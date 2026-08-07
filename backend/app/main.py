@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.agents import (
     AGENT_ROLES,
     AgentResult,
+    enrich_with_model,
     run_code_agent,
     run_controlled_verify_agent,
     run_coordinator_agent,
@@ -25,6 +26,7 @@ from app.agents import (
     run_runtime_audit_agent,
 )
 from app.database import Database
+from app.deepseek_client import DeepSeekClient, DeepSeekSettings
 from app.domain import STAGE_ORDER, transition_project, transition_stage
 from app.models import (
     AgentRun,
@@ -123,7 +125,13 @@ def _record_agent_result(session: Session, project_id: str, result: AgentResult,
         session,
         project_id,
         "agent.status",
-        {"role": result.role, "status": result.status, "summary": result.summary},
+        {
+            "role": result.role,
+            "status": result.status,
+            "summary": result.summary,
+            "model_mode": result.model_mode,
+            "model_status": result.model_status,
+        },
     )
 
 
@@ -161,6 +169,7 @@ def create_app(
     database_url: str | None = None,
     stage_result_overrides: Mapping[str, AgentResult] | None = None,
     docker_available: Callable[[], bool] | None = None,
+    model_client: object | None = None,
 ) -> FastAPI:
     app = FastAPI(title="企业软件供应链自动化安全评估智能体")
     selected_database_url = database_url or os.environ.get("DATABASE_URL") or "sqlite+pysqlite:///./runtime/security-assessment.db"
@@ -169,6 +178,8 @@ def create_app(
     # 仅应用工厂的测试注入点；HTTP 请求没有对应字段，用户无法改变阶段执行结果。
     app.state.stage_result_overrides = dict(stage_result_overrides or {})
     app.state.docker_available = docker_available or _docker_available
+    # 真实密钥只在运行进程环境中由客户端使用；这里不记录、显示或持久化任何配置值。
+    app.state.model_client = model_client or DeepSeekClient(DeepSeekSettings.from_environment())
     app.add_middleware(
         CORSMiddleware,
         # 只允许本机 Vite 开发来源；5175 被占用时 Vite 会自动切到 5176。
@@ -230,9 +241,17 @@ def create_app(
         project.status = transition_project(project.status, "running")
         project.started_at = utc_now()
         _append_event(session, project.id, "project.status", {"status": "running", "agent": AGENTS[0]})
-        coordinator = run_coordinator_agent()
+        coordinator = enrich_with_model(
+            run_coordinator_agent(),
+            app.state.model_client,
+            {"project_status": project.status, "stage_order": list(STAGES), "source_type": project.source_type},
+        )
         _record_agent_result(session, project.id, coordinator, "受控项目与阶段策略")
-        audit = run_runtime_audit_agent()
+        audit = enrich_with_model(
+            run_runtime_audit_agent(),
+            app.state.model_client,
+            {"network": "disabled", "docker_socket": "not_mounted", "source_access": "read_only"},
+        )
         _record_agent_result(session, project.id, audit, "固定资源上限与隔离边界")
         manifest = session.scalar(select(SourceManifest).where(SourceManifest.project_id == project.id))
         if manifest is None:
@@ -245,18 +264,34 @@ def create_app(
                 stage_results[stage_name] = override
                 return override
             if stage_name == "environment_scan":
-                result = run_environment_agent(manifest.file_count, manifest.size_bytes)
+                result = enrich_with_model(
+                    run_environment_agent(manifest.file_count, manifest.size_bytes),
+                    app.state.model_client,
+                    {"file_count": manifest.file_count, "size_bytes": manifest.size_bytes, "source_type": project.source_type},
+                )
             elif stage_name == "code_analysis":
                 fixture_settings = Path(__file__).resolve().parents[1] / "fixtures" / "demo_source" / "settings.py"
-                result = run_code_agent("fixtures/demo_source/settings.py", fixture_settings.read_text(encoding="utf-8"))
+                result = enrich_with_model(
+                    run_code_agent("fixtures/demo_source/settings.py", fixture_settings.read_text(encoding="utf-8")),
+                    app.state.model_client,
+                    {"location": "fixtures/demo_source/settings.py", "rule_matches": ["config.development_mode"]},
+                )
             elif stage_name == "vulnerability_verify":
-                result = run_controlled_verify_agent(
-                    source_id=project.source_type,
-                    location="fixtures/demo_source/settings.py",
-                    evidence="课程夹具内预定义规则确认开发模式配置。",
+                result = enrich_with_model(
+                    run_controlled_verify_agent(
+                        source_id=project.source_type,
+                        location="fixtures/demo_source/settings.py",
+                        evidence="课程夹具内预定义规则确认开发模式配置。",
+                    ),
+                    app.state.model_client,
+                    {"rule_id": "fixture.development_mode", "has_deterministic_evidence": True, "source_type": project.source_type},
                 )
             else:
-                result = run_report_agent(finding_count=2, unresolved_count=1)
+                result = enrich_with_model(
+                    run_report_agent(finding_count=2, unresolved_count=1),
+                    app.state.model_client,
+                    {"finding_count": 2, "unresolved_count": 1, "verified_by": "deterministic_rule_engine"},
+                )
             stage_results[stage_name] = result
             return result
 
