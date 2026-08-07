@@ -1,0 +1,27 @@
+name: devsecops
+
+services:
+  mysql:
+    image: mysql:8.4
+    # 仅运行项目二自己的 MySQL；FastAPI 与 Vue 仍由本机终端启动。
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?请在本地 .env 中设置 MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER:?请在本地 .env 中设置 MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?请在本地 .env 中设置 MYSQL_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请在本地 .env 中设置 MYSQL_ROOT_PASSWORD}
+    ports:
+      - "${MYSQL_HOST_PORT:?请在本地 .env 中设置 MYSQL_HOST_PORT}:3306"
+    volumes:
+      - devsecops_mysql_data:/var/lib/mysql
+    healthcheck:
+      # $$ 让变量由容器展开，Compose 配置和终端日志不会得到密码实际值。
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=socket -h localhost -u root --password=\"$${MYSQL_ROOT_PASSWORD}\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+
+volumes:
+  devsecops_mysql_data:
+    name: devsecops_mysql_data

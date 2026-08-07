@@ -1,0 +1,19 @@
+services:
+  fixture-inspector:
+    image: python:3.12-alpine
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 1.0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      # 仅允许服务端注册的夹具在容器内以只读方式出现；不挂载 Docker Socket。
+      - ./backend/fixtures/demo_source:/workspace/source:ro
+    working_dir: /workspace/source
+    command: ["python", "-c", "print('controlled fixture inspection boundary')"]
